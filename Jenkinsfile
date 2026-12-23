@@ -2,6 +2,15 @@ pipeline {
 
     agent any
 
+    options { disableConcurrentBuilds() }
+
+    parameters {
+        booleanParam(name: 'PUBLISH_IMAGE', defaultValue: false,
+                     description: 'Push and sign the candidate only for an approved release.')
+        booleanParam(name: 'PUSH_PROMOTION_BRANCH', defaultValue: false,
+                     description: 'Push a review branch only. Merge via a reviewed PR.')
+    }
+
     environment {
 
         IMAGE_NAME = "cloudops-demo"
@@ -26,6 +35,10 @@ pipeline {
                 set -e
 
                 echo "===== Disk Preflight ====="
+                if [ "$PUSH_PROMOTION_BRANCH" = true ] && [ "$PUBLISH_IMAGE" != true ]; then
+                    echo "A promotion branch requires an approved image push."
+                    exit 1
+                fi
 
                 DISK_USAGE=$(df -P / | awk 'NR==2 {gsub("%","",$5); print $5}')
                 DISK_FREE_KB=$(df -Pk / | awk 'NR==2 {print $4}')
@@ -51,8 +64,11 @@ pipeline {
             steps {
 
                 sh '''
+                set -eu
+                python3 -B -m unittest discover -s ci
                 cd app/cloudops-demo
-                mvn clean package -DskipTests
+                REVISION=$(git rev-parse --verify HEAD)
+                mvn -B -ntp clean verify -DfailIfNoTests=true "-Dcloudops.revision=$REVISION" "-Dcloudops.build=$BUILD_NUMBER"
                 '''
 
             }
@@ -64,6 +80,7 @@ pipeline {
             steps {
 
                 sh '''
+                set -eu
                 docker build \
                   -f docker/Dockerfile \
                   -t ${IMAGE_NAME}:${IMAGE_TAG} .
@@ -83,12 +100,6 @@ pipeline {
             echo "===== Trivy Security Gate ====="
             echo "Scanning image: ${IMAGE_NAME}:${IMAGE_TAG}"
 
-            PROXY_SCHEME=http
-            PROXY_HOST=192.168.88.1:7897
-            PROXY="${PROXY_SCHEME}://${PROXY_HOST}"
-
-            HTTPS_PROXY="$PROXY" \
-            HTTP_PROXY="$PROXY" \
             trivy image \
               --timeout 20m \
               --scanners vuln \
@@ -104,6 +115,19 @@ pipeline {
 
     }
 
+        stage('Verify running image') {
+            steps {
+                sh '''
+                set -eu
+                REVISION=$(git rev-parse --verify HEAD)
+                CONTAINER=$(docker run --detach --pull=never --publish 127.0.0.1::8081 "$IMAGE_NAME:$IMAGE_TAG")
+                trap 'docker rm -f "$CONTAINER" >/dev/null' EXIT
+                ADDRESS=$(docker port "$CONTAINER" 8081/tcp)
+                python3 -B ci/check_running.py "$ADDRESS" --revision "$REVISION" --build "$BUILD_NUMBER"
+                '''
+            }
+        }
+
     stage('Generate SBOM') {
 
         steps {
@@ -118,7 +142,6 @@ pipeline {
             mkdir -p sbom
 
             trivy image \
-              --cache-dir /var/lib/jenkins/.cache/trivy \
               --skip-db-update \
               --skip-java-db-update \
               --format cyclonedx \
@@ -138,7 +161,8 @@ pipeline {
 
     }
 
-    stage('Docker Push') {
+        stage('Docker Push') {
+            when { expression { params.PUBLISH_IMAGE == true } }
 
             steps {
 
@@ -150,7 +174,12 @@ pipeline {
 
                     sh '''
 
-                    echo "$ACR_PASS" | docker login \
+                    set -eu
+                    set +x
+                    AUTH_DIR="$(mktemp -d)"
+                    trap 'rm -rf "$AUTH_DIR"' EXIT
+                    export DOCKER_CONFIG="$AUTH_DIR"
+                    printf '%s' "$ACR_PASS" | docker login \
                       --username "$ACR_USER" \
                       --password-stdin ${ACR_REGISTRY}
 
@@ -158,7 +187,11 @@ pipeline {
                       ${IMAGE_NAME}:${IMAGE_TAG} \
                       ${IMAGE_FULL_NAME}
 
-                    docker push ${IMAGE_FULL_NAME}
+                    docker push "$IMAGE_FULL_NAME" > "$AUTH_DIR/push.log"
+                    DIGEST=$(awk '/digest: sha256:/ {print $3}' "$AUTH_DIR/push.log")
+                    test "$(printf '%s' "$DIGEST" | wc -c)" -eq 71
+                    printf '%s' "$DIGEST" | grep -Eq '^sha256:[a-f0-9]{64}$'
+                    printf '%s' "$ACR_REGISTRY/$ACR_NAMESPACE/$IMAGE_NAME@$DIGEST" > pushed-image.txt
 
                     '''
 
@@ -169,6 +202,7 @@ pipeline {
         }
 
         stage('Cosign Sign & Verify') {
+            when { expression { params.PUBLISH_IMAGE == true } }
 
             steps {
 
@@ -219,21 +253,9 @@ pipeline {
                       --username "$GHCR_USER" \
                       --password-stdin >/dev/null
 
-                    echo "===== Resolve pushed image digest ====="
-
-                    docker pull "${IMAGE_FULL_NAME}" >/dev/null
-
-                    IMAGE_REF="$(docker image inspect "${IMAGE_FULL_NAME}" \
-                      --format '{{range .RepoDigests}}{{println .}}{{end}}' \
-                      | grep -F "${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}@sha256:" \
-                      | head -n 1)"
-
-                    if [ -z "$IMAGE_REF" ]; then
-                        echo "ERROR: failed to resolve pushed image digest"
-                        exit 1
-                    fi
-
-                    echo "Image digest: $IMAGE_REF"
+                    IMAGE_REF="$(cat pushed-image.txt)"
+                    test -n "$IMAGE_REF"
+                    echo "Signing pushed image digest: $IMAGE_REF"
 
                     export COSIGN_REPOSITORY="$SIGNATURE_REPO"
                     export COSIGN_PASSWORD="$COSIGN_KEY_PASSWORD"
@@ -251,6 +273,7 @@ pipeline {
                       --key "$COSIGN_PUB" \
                       "$IMAGE_REF"
 
+                    printf '%s' "$IMAGE_REF" > verified-image.txt
                     echo "===== Cosign Sign & Verify PASSED ====="
                     '''
 
@@ -260,81 +283,40 @@ pipeline {
 
         }
 
-        stage('Update GitOps Repository') {
-
+        stage('Prepare GitOps promotion') {
+            when { expression { params.PUBLISH_IMAGE == true } }
             steps {
-
-                echo "更新 GitOps 仓库中的镜像版本"
-
                 sh '''
-                set -e
-
+                set -eu
                 GITOPS_DIR=$(mktemp -d)
-
-                cleanup() {
-                    rm -rf "$GITOPS_DIR"
-                }
-
-                trap cleanup EXIT
-
-                export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-
-                git clone ${GITOPS_REPO} "$GITOPS_DIR"
-
-                cd "$GITOPS_DIR"
-
-                git config user.name "Jenkins"
-                git config user.email "jenkins@cloudops.local"
-
-                python3 - "${IMAGE_FULL_NAME}" <<'PYUPDATE'
-from pathlib import Path
-import sys
-
-image = sys.argv[1]
-path = Path("apps/cloudops/deployment.yaml")
-
-lines = path.read_text().splitlines()
-matches = 0
-
-for index, line in enumerate(lines):
-    stripped = line.lstrip()
-
-    if stripped.startswith("image:") and "cloudops-demo" in stripped:
-        indent = line[:len(line) - len(stripped)]
-        lines[index] = f"{indent}image: {image}"
-        matches += 1
-
-if matches != 1:
-    raise SystemExit(
-        f"expected exactly one cloudops-demo image line, found {matches}"
-    )
-
-path.write_text(chr(10).join(lines) + chr(10))
-PYUPDATE
-
-                echo "===== 新镜像 ====="
-                grep -n "image:" apps/cloudops/deployment.yaml
-
-                echo "===== GitOps Diff ====="
-                git diff -- apps/cloudops/deployment.yaml
-
-                git add apps/cloudops/deployment.yaml
-
-                if git diff --cached --quiet; then
-                    echo "GitOps 配置没有变化，无需提交"
-                else
-                    git commit -m "deploy cloudops-demo:${IMAGE_TAG}"
-                    git push origin main
+                trap 'rm -rf "$GITOPS_DIR"' EXIT
+                export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
+                git clone --branch main --single-branch "$GITOPS_REPO" "$GITOPS_DIR"
+                python3 ci/promote.py "$GITOPS_DIR/apps/cloudops/deployment.yaml" verified-image.txt \
+                  "$ACR_REGISTRY/$ACR_NAMESPACE/$IMAGE_NAME"
+                kubectl kustomize "$GITOPS_DIR/apps/cloudops" >/dev/null
+                python3 -B ci/gitops.py "$GITOPS_DIR" verified-image.txt
+                git -C "$GITOPS_DIR" diff --check
+                git -C "$GITOPS_DIR" diff -- apps/cloudops/deployment.yaml > promotion.patch
+                if [ -s promotion.patch ] && [ "$PUSH_PROMOTION_BRANCH" = true ]; then
+                    cd "$GITOPS_DIR"
+                    git config user.name "Jenkins"
+                    git config user.email "jenkins@localhost"
+                    git add apps/cloudops/deployment.yaml
+                    git commit -m "Promote verified cloudops-demo build $IMAGE_TAG"
+                    git push origin "HEAD:refs/heads/promote/cloudops-demo-$BUILD_NUMBER"
                 fi
                 '''
-
+                archiveArtifacts artifacts: 'verified-image.txt,promotion.patch', fingerprint: true
             }
-
         }
 
     }
 
     post {
+        always {
+            junit testResults: 'app/cloudops-demo/target/surefire-reports/TEST-*.xml', allowEmptyResults: true
+        }
 
         success {
             echo "SUCCESS"

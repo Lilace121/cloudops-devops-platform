@@ -1,0 +1,5 @@
+**
+!app/
+!app/cloudops-demo/
+!app/cloudops-demo/target/
+!app/cloudops-demo/target/cloudops-demo-1.0.jar
