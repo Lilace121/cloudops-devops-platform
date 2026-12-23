@@ -12,6 +12,32 @@
 - **流量统计**仅包含当前进程最近 30 个自然分钟内完成的报价 POST 请求。成功为 2xx，拒绝为 4xx，其他响应归入异常。平均耗时包括拒绝和异常。重启清零，不记录报价正文。多副本环境请在 Prometheus 中聚合，直接访问 Service 时不同请求可能由不同副本处理。
 - **报价工作台**支持增删商品行、输入校验和按分计算。点击“填入示例”再“计算报价”，预期 2 种商品共 5 件、26.01 元。修改明细会清除旧结果。网页金额上限为 JavaScript 安全整数分，服务端仍按 long 检查总金额。
 
+## GitHub Actions 备用发布流程
+
+工作流位于 [.github/workflows/cloudops.yml](.github/workflows/cloudops.yml)，保留原 Jenkins 入口。PR 和 main 推送仅运行 `candidate`。手动运行默认也只验收。GitHub 托管的 Ubuntu 24.04 节点使用 JDK 21、Maven、Python 3、系统 PyYAML、Docker、gh 和 kubectl。无需连接演练集群。
+
+1. 运行 Python 和 Maven 测试，要求有 Java 测试结果且没有跳过或失败。启动 JAR 验证构建号、探针、报价、页面与指标。
+2. 校验 Trivy 0.77.0 下载包和程序，更新两个数据库。沿用现有 HIGH 和 CRITICAL 有修复版本即拦截的规则，分别扫描 JAR 和完整镜像。数据库过期、缺少包清单或 SBOM 不完整均阻断。检查容器内 JAR 和已测 JAR 字节一致，在回环地址再跑验收。公开的 evidence 制品保留 7 天，请勿在测试输出中打印敏感信息。
+3. 仅在明确批准发布后，从受保护的 main 手动运行并勾选 publish。先检查下列配置。通过后，候选镜像归档作为工作流制品保留 1 天。公开仓库的制品也可能被下载，镜像内不得包含私密信息。
+4. 审核 release 后，复核提交、归档 SHA-256 和镜像 ID。使用唯一标签 `gha-运行编号-尝试编号` 推送 ACR，按摘要拉回并核对 ID。Cosign 3.1.7 使用 GitHub OIDC 签名，签名仓库为 `ghcr.io/lilace121/cloudops-demo-signatures`。签名会向公共透明日志提交信息。验签限定发行者、当前工作流 main 身份和本次提交。
+5. 审核 gitops-review 后，用已验签的摘要渲染 cloudops-lab，通过后仅为 `Lilace121/cloudops-gitops` 的 `apps/cloudops/deployment.yaml` 创建评审分支和 PR。不会自动合并、创建 Application 或同步集群。
+
+### 启用发布前的配置
+
+- 应用 main 启用分支保护，要求 PR 和 candidate 成功。GitOps main 也要求 PR，专用 App 不允许绕过保护。
+- 在应用仓库建 `release`、`gitops-review` 两个 Environment，各配必需审核人并限制为唯一的自定义 **branch** 规则 `main`。建议禁止自审和管理员跳过。先确认有可执行审批的独立审核人。保护规则查不到时流程停止。
+- 仅在 release 放置 ACR_USERNAME 和 ACR_PASSWORD 两个环境密钥，使用限定该仓库的推拉账号。确认 Actions 的 GITHUB_TOKEN 可写目标 GHCR 包，运行节点可以访问 ACR、GHCR、Sigstore 和 Trivy 数据源。OIDC 签名无需保存 Cosign 私钥。
+- 仅在 gitops-review 设置环境变量 GITOPS_CLIENT_ID 和环境密钥 GITOPS_PRIVATE_KEY。专用 GitHub App 只安装在 cloudops-gitops，授予 Contents 和 Pull requests 读写权限。App 私钥仅用于签发临时 GitHub 令牌。
+- 准备就绪后再将应用仓库变量 CLOUDOPS_RELEASE_ENABLED 设为 `true`。保持未设置即可关闭发布。密钥不得放入代码或明文变量。
+- 失败后先核对 Actions 日志、ACR 摘要、GHCR 签名及 GitOps 分支。可能已写入前序产物，不会自动删除。重新发布需重新审批并完整运行，单独重跑发布任务无法复用上一尝试的归档。
+
+从仓库根目录可运行 `python -B -m unittest discover -s ci` 和 `python -B -m unittest discover -s .github/tests`（后者需要 PyYAML）。配置好 gh 并登录后，可通过下列命令在已合并工作流的 main 上仅运行验收。
+
+```sh
+gh workflow run cloudops.yml --ref main -f publish=false
+gh run list --workflow cloudops.yml --limit 3
+```
+
 ## 技术栈
 
 - JDK 21 构建，Spring Boot 4.2.1，Spring MVC 与 Jackson 3。由 Boot 管理 Tomcat 和 Jackson 版本。扫描校验器要求 Boot 4 包含 tools.jackson.core 的 databind，复查历史 Boot 3 产物时仍要求 Jackson 2。
