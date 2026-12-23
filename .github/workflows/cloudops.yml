@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish to ACR, sign and propose a GitOps change
+        description: Publish to GHCR, sign and propose a GitOps change
         type: boolean
         default: false
 
@@ -91,8 +91,6 @@ jobs:
           EXPECTED_SHA: ${{ needs.candidate.outputs.sha }}
           EXPECTED_IMAGE: ${{ needs.candidate.outputs.image }}
           GH_TOKEN: ${{ github.token }}
-          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
-          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
         run: bash ci/publish.sh
 
   promotion:
@@ -122,7 +120,7 @@ jobs:
           target=apps/cloudops/deployment.yaml
           test ! -L "$RUNNER_TEMP/gitops/$target"
           python3 -B ci/promote.py "$RUNNER_TEMP/gitops/$target" "$RUNNER_TEMP/verified-image.txt" \
-            crpi-38urml8fe00gm6pl.cn-shenzhen.personal.cr.aliyuncs.com/cloudopsczq/cloudops-demo
+            ghcr.io/lilace121/cloudops-demo
           /usr/bin/python3 -B ci/gitops.py "$RUNNER_TEMP/gitops" "$RUNNER_TEMP/verified-image.txt"
           cd "$RUNNER_TEMP/gitops"
           test "$(git diff --name-only)" = "$target"
@@ -150,4 +148,4 @@ jobs:
           git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
           gh pr create --repo Lilace121/cloudops-gitops --base main --head "$branch" \
             --title "Review CloudOps $GITHUB_SHA" \
-            --body "Verified $VERIFIED via $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            --body "Verified $VERIFIED. Before sync, check ghcr-pull-secret in cloudops-lab. Evidence: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
