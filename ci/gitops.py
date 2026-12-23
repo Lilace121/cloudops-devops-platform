@@ -7,9 +7,10 @@ import tempfile
 
 import yaml
 
+from promote import IMAGE, PULL_SECRET
+
 
 REPO = "https://github.com/Lilace121/cloudops-gitops.git"
-IMAGE = "crpi-38urml8fe00gm6pl.cn-shenzhen.personal.cr.aliyuncs.com/cloudopsczq/cloudops-demo"
 LAB = "cloudops-lab"
 OVERLAY = "overlays/" + LAB
 DESTINATION = {"server": "https://kubernetes.default.svc", "namespace": LAB}
@@ -71,7 +72,7 @@ def check_workload(objects, reference):
     pod = template["spec"]
     require(pod["automountServiceAccountToken"] is False and not pod.get("hostNetwork")
             and not pod.get("initContainers") and len(pod["containers"]) == 1
-            and pod["imagePullSecrets"] == [{"name": "aliyun-acr-secret"}], "Unexpected pod settings")
+            and pod["imagePullSecrets"] == [{"name": PULL_SECRET}], "Unexpected pod settings")
     container = pod["containers"][0]
     require(container["name"] == "cloudops-demo" and container["image"] == reference,
             "Rendered image differs from verified digest")

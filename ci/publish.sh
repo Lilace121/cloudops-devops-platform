@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${ACR_USERNAME:?}" "${ACR_PASSWORD:?}" "${GH_TOKEN:?}"
-registry=crpi-38urml8fe00gm6pl.cn-shenzhen.personal.cr.aliyuncs.com
-repository="$registry/cloudopsczq/cloudops-demo"
-export COSIGN_REPOSITORY=ghcr.io/lilace121/cloudops-demo-signatures
+: "${GH_TOKEN:?}"
+repository=ghcr.io/lilace121/cloudops-demo
+# Keep the signature with the image, even when the runner has a repository override.
+unset COSIGN_REPOSITORY
 export DOCKER_CONFIG="$RUNNER_TEMP/docker-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 mkdir -m 700 "$DOCKER_CONFIG"
 trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
@@ -18,8 +18,6 @@ curl -fsSL --retry 2 --max-time 180 -o "$cosign" \
 printf '%s  %s\n' 51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe "$cosign" | sha256sum -c -
 chmod 700 "$cosign"
 printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-printf '%s' "$ACR_PASSWORD" | docker login "$registry" -u "$ACR_USERNAME" --password-stdin
-unset ACR_USERNAME ACR_PASSWORD
 tag="$repository:gha-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
 docker tag "$id" "$tag"
 python3 -B ci/release_guard.py

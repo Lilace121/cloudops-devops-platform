@@ -9,6 +9,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "ci"))
+import gitops
 import release_guard
 import scan_candidate
 
@@ -88,6 +89,23 @@ class WorkflowTest(unittest.TestCase):
         self.assertIn("needs.publish.outputs.verified != ''", self.jobs["promotion"]["if"])
         self.assertNotIn("GITOPS_PRIVATE_KEY", str(self.jobs["publish"]))
         self.assertNotIn("ACR_PASSWORD", str(self.jobs["promotion"]))
+
+    def test_ghcr_publisher_and_promotion_use_same_package(self):
+        job = self.jobs["publish"]
+        self.assertEqual(job["permissions"]["packages"], "write")
+        self.assertEqual(job["permissions"]["id-token"], "write")
+        self.assertNotIn("secrets.", str(job))
+        self.assertNotIn("ACR_", str(self.workflow))
+        script = (ROOT / "ci/publish.sh").read_text()
+        self.assertEqual(script.count("docker login"), 1)
+        self.assertIn('docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin', script)
+        self.assertIn("repository=" + gitops.IMAGE + "\n", script)
+        self.assertIn(gitops.IMAGE, str(self.jobs["promotion"]))
+        self.assertIn("unset COSIGN_REPOSITORY", script)
+        self.assertNotIn("ACR_", script)
+        self.assertEqual(gitops.IMAGE, "ghcr.io/lilace121/cloudops-demo")
+        self.assertEqual(gitops.PULL_SECRET, "ghcr-pull-secret")
+        self.assertNotIn("aliyun-acr", (ROOT / "Jenkinsfile").read_text())
 
     def test_verify_before_output(self):
         script = (ROOT / "ci/publish.sh").read_text()

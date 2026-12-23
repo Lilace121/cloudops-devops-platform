@@ -17,11 +17,9 @@ pipeline {
 
         IMAGE_TAG = "${BUILD_NUMBER}"
 
-        ACR_REGISTRY = "crpi-38urml8fe00gm6pl.cn-shenzhen.personal.cr.aliyuncs.com"
+        IMAGE_REPOSITORY = "ghcr.io/lilace121/cloudops-demo"
 
-        ACR_NAMESPACE = "cloudopsczq"
-
-        IMAGE_FULL_NAME = "${ACR_REGISTRY}/${ACR_NAMESPACE}/${IMAGE_NAME}:${IMAGE_TAG}"
+        IMAGE_FULL_NAME = "${IMAGE_REPOSITORY}:jenkins-${IMAGE_TAG}"
 
         GITOPS_REPO = "git@github.com:Lilace121/cloudops-gitops.git"
 
@@ -167,9 +165,9 @@ pipeline {
             steps {
 
                 withCredentials([usernamePassword(
-                    credentialsId: 'aliyun-acr',
-                    usernameVariable: 'ACR_USER',
-                    passwordVariable: 'ACR_PASS'
+                    credentialsId: 'ghcr-credentials',
+                    usernameVariable: 'GHCR_USER',
+                    passwordVariable: 'GHCR_PAT'
                 )]) {
 
                     sh '''
@@ -179,9 +177,9 @@ pipeline {
                     AUTH_DIR="$(mktemp -d)"
                     trap 'rm -rf "$AUTH_DIR"' EXIT
                     export DOCKER_CONFIG="$AUTH_DIR"
-                    printf '%s' "$ACR_PASS" | docker login \
-                      --username "$ACR_USER" \
-                      --password-stdin ${ACR_REGISTRY}
+                    printf '%s' "$GHCR_PAT" | docker login ghcr.io \
+                      --username "$GHCR_USER" \
+                      --password-stdin
 
                     docker tag \
                       ${IMAGE_NAME}:${IMAGE_TAG} \
@@ -191,7 +189,7 @@ pipeline {
                     DIGEST=$(awk '/digest: sha256:/ {print $3}' "$AUTH_DIR/push.log")
                     test "$(printf '%s' "$DIGEST" | wc -c)" -eq 71
                     printf '%s' "$DIGEST" | grep -Eq '^sha256:[a-f0-9]{64}$'
-                    printf '%s' "$ACR_REGISTRY/$ACR_NAMESPACE/$IMAGE_NAME@$DIGEST" > pushed-image.txt
+                    printf '%s' "$IMAGE_REPOSITORY@$DIGEST" > pushed-image.txt
 
                     '''
 
@@ -207,11 +205,6 @@ pipeline {
             steps {
 
                 withCredentials([
-                    usernamePassword(
-                        credentialsId: 'aliyun-acr',
-                        usernameVariable: 'ACR_USER',
-                        passwordVariable: 'ACR_PASS'
-                    ),
                     usernamePassword(
                         credentialsId: 'ghcr-credentials',
                         usernameVariable: 'GHCR_USER',
@@ -229,7 +222,6 @@ pipeline {
 
                     echo "===== Cosign Sign & Verify ====="
 
-                    SIGNATURE_REPO="ghcr.io/lilace121/cloudops-demo-signatures"
                     COSIGN_KEY="/var/lib/jenkins/.cosign/cosign.key"
                     COSIGN_PUB="/var/lib/jenkins/.cosign/cosign.pub"
 
@@ -243,11 +235,6 @@ pipeline {
 
                     export DOCKER_CONFIG="$AUTH_DIR"
 
-                    printf '%s' "$ACR_PASS" | docker login \
-                      "$ACR_REGISTRY" \
-                      --username "$ACR_USER" \
-                      --password-stdin >/dev/null
-
                     printf '%s' "$GHCR_PAT" | docker login \
                       ghcr.io \
                       --username "$GHCR_USER" \
@@ -257,7 +244,7 @@ pipeline {
                     test -n "$IMAGE_REF"
                     echo "Signing pushed image digest: $IMAGE_REF"
 
-                    export COSIGN_REPOSITORY="$SIGNATURE_REPO"
+                    unset COSIGN_REPOSITORY
                     export COSIGN_PASSWORD="$COSIGN_KEY_PASSWORD"
 
                     echo "===== Cosign Sign ====="
@@ -293,7 +280,7 @@ pipeline {
                 export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"
                 git clone --branch main --single-branch "$GITOPS_REPO" "$GITOPS_DIR"
                 python3 ci/promote.py "$GITOPS_DIR/apps/cloudops/deployment.yaml" verified-image.txt \
-                  "$ACR_REGISTRY/$ACR_NAMESPACE/$IMAGE_NAME"
+                  "$IMAGE_REPOSITORY"
                 kubectl kustomize "$GITOPS_DIR/apps/cloudops" >/dev/null
                 python3 -B ci/gitops.py "$GITOPS_DIR" verified-image.txt
                 git -C "$GITOPS_DIR" diff --check

@@ -1,8 +1,11 @@
+import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from promote import update
+from unittest.mock import patch
+
+from promote import IMAGE, PULL_SECRET, update
 
 
 class PromotionTest(unittest.TestCase):
@@ -35,3 +38,26 @@ class PromotionTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 update(self.file, self.ref, self.repo)
             self.assertEqual(self.file.read_bytes(), content)
+
+    def test_ghcr_bootstrap_then_digest_only(self):
+        old = "  - name: aliyun-acr-secret\n  image: old.example/team/cloudops-demo:39\n"
+        baseline = hashlib.sha256(old.encode()).hexdigest()
+        first = IMAGE + "@sha256:" + "1" * 64
+        second = IMAGE + "@sha256:" + "2" * 64
+        with patch("promote.BASELINE_SHA256", baseline):
+            for eol in ("\n", "\r\n"):
+                self.file.write_bytes(old.replace("\n", eol).encode())
+                for ref in (first, first, second):
+                    update(self.file, ref, IMAGE)
+                    expected = f"  - name: {PULL_SECRET}{eol}  image: {ref}{eol}"
+                    self.assertEqual(self.file.read_bytes(), expected.encode())
+
+    def test_ghcr_rejects_unreviewed_sources_and_other_destinations(self):
+        ref = IMAGE + "@sha256:" + "1" * 64
+        for source, dest in (("other.example/team/cloudops-demo:39", ref), (IMAGE + ":latest", ref),
+                             (ref, self.ref), (ref, IMAGE + ":latest"), (ref, ref[:-1])):
+            original = f"  image: {source}\n".encode()
+            self.file.write_bytes(original)
+            with self.assertRaises(ValueError):
+                update(self.file, dest, IMAGE)
+            self.assertEqual(self.file.read_bytes(), original)
