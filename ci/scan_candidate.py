@@ -8,11 +8,13 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 
 TRIVY_SHA256 = "74620b113b62939febd6c6665a211edec41ad9692d5685ec19c474eef3c161a6"
+LINUX_TRIVY_SHA256 = "ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37"
 BLOCKED = 10
 
 
@@ -74,8 +76,12 @@ def validate(report, sbom, returncode, *, image=False, jars=()):
 
 
 def scan(artifact, output, tools):
-    exe, cache = tools / "trivy.exe", tools / "cache"
-    if digest(exe) != TRIVY_SHA256:
+    cache = tools / "cache"
+    if sys.platform == "linux":
+        exe, expected = tools / "trivy", LINUX_TRIVY_SHA256
+    else:
+        exe, expected = tools / "trivy.exe", TRIVY_SHA256
+    if digest(exe) != expected:
         raise ValueError("Unexpected Trivy binary")
     db = databases(cache)
     output.mkdir(parents=True, exist_ok=False)

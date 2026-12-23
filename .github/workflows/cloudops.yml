@@ -1,0 +1,153 @@
+name: CloudOps
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to ACR, sign and propose a GitOps change
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      sha: ${{ steps.test.outputs.sha }}
+      image: ${{ steps.test.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: test
+        run: bash ci/candidate.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: evidence-${{ github.run_attempt }}
+          path: |
+            evidence/
+            app/cloudops-demo/target/surefire-reports/TEST-*.xml
+          retention-days: 7
+      - if: github.event_name == 'workflow_dispatch' && inputs.publish
+        name: Check release settings before requesting approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENABLED: ${{ vars.CLOUDOPS_RELEASE_ENABLED }}
+          PROTECTED: ${{ github.ref_protected }}
+        run: |
+          test "$GITHUB_REPOSITORY" = Lilace121/cloudops-devops-platform
+          test "$GITHUB_REF" = refs/heads/main
+          test "$PROTECTED" = true
+          test "$ENABLED" = true
+          python3 -B ci/release_guard.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && inputs.publish
+        with:
+          name: candidate-${{ github.run_attempt }}
+          path: candidate.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: >-
+      github.repository == 'Lilace121/cloudops-devops-platform' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.CLOUDOPS_RELEASE_ENABLED == 'true'
+    needs: candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency: cloudops-publish
+    environment: release
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      id-token: write
+    outputs:
+      verified: ${{ steps.sign.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: candidate-${{ github.run_attempt }}
+      - id: sign
+        env:
+          EXPECTED_SHA: ${{ needs.candidate.outputs.sha }}
+          EXPECTED_IMAGE: ${{ needs.candidate.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+        run: bash ci/publish.sh
+
+  promotion:
+    needs: publish
+    if: >-
+      github.repository == 'Lilace121/cloudops-devops-platform' &&
+      github.event_name == 'workflow_dispatch' && inputs.publish &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.CLOUDOPS_RELEASE_ENABLED == 'true' && needs.publish.outputs.verified != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: gitops-review
+    concurrency: cloudops-gitops-review
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate the digest and render the lab overlay
+        env:
+          VERIFIED: ${{ needs.publish.outputs.verified }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -B ci/release_guard.py
+          git -c credential.helper= clone --branch main --depth 1 --single-branch \
+            https://github.com/Lilace121/cloudops-gitops.git "$RUNNER_TEMP/gitops"
+          printf '%s\n' "$VERIFIED" > "$RUNNER_TEMP/verified-image.txt"
+          target=apps/cloudops/deployment.yaml
+          test ! -L "$RUNNER_TEMP/gitops/$target"
+          python3 -B ci/promote.py "$RUNNER_TEMP/gitops/$target" "$RUNNER_TEMP/verified-image.txt" \
+            crpi-38urml8fe00gm6pl.cn-shenzhen.personal.cr.aliyuncs.com/cloudopsczq/cloudops-demo
+          /usr/bin/python3 -B ci/gitops.py "$RUNNER_TEMP/gitops" "$RUNNER_TEMP/verified-image.txt"
+          cd "$RUNNER_TEMP/gitops"
+          test "$(git diff --name-only)" = "$target"
+          git diff --check
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m "Review CloudOps $GITHUB_SHA" -- "$target"
+      - id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.GITOPS_CLIENT_ID }}
+          private-key: ${{ secrets.GITOPS_PRIVATE_KEY }}
+          owner: Lilace121
+          repositories: cloudops-gitops
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Create a new review branch and PR
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          VERIFIED: ${{ needs.publish.outputs.verified }}
+        run: |
+          cd "$RUNNER_TEMP/gitops"
+          branch="review/cloudops-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          test "$(git rev-parse HEAD^)" = "$(git ls-remote origin refs/heads/main | cut -f1)"
+          test -z "$(git ls-remote origin "refs/heads/$branch")"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin "HEAD:refs/heads/$branch"
+          gh pr create --repo Lilace121/cloudops-gitops --base main --head "$branch" \
+            --title "Review CloudOps $GITHUB_SHA" \
+            --body "Verified $VERIFIED via $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
