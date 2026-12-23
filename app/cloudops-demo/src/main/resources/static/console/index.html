@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>服务概览 · CloudOps</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%232856ee' d='M16 1 31 9 16 17 1 9ZM1 15l15 8 15-8v7l-15 8-15-8Z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./styles.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <div class="brand"><svg width="33" height="34" viewBox="0 0 32 32" aria-hidden="true">
+      <path fill="#67e8da" d="M16 1 31 9 16 17 1 9Z"/><path fill="#80aaff" d="M1 15l15 8 15-8v7l-15 8-15-8Z"/>
+    </svg>CloudOps</div>
+    <nav><a href="#overview" id="overviewLink">服务概览</a><a href="#quote" id="quoteLink">报价工作台</a></nav>
+    <span class="scope">单实例视图</span>
+  </div>
+</header>
+<main class="wrap">
+  <section id="overview">
+    <div class="title">
+      <h1>cloudops-demo <span id="version"></span></h1>
+      <div class="actions">
+        <span id="updated" role="status">正在连接服务…</span>
+        <select aria-label="自动刷新间隔" id="interval"><option value="15">15 秒</option><option value="60">60 秒</option><option value="0">关闭刷新</option></select>
+        <button id="refresh"><svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M17 8a7 7 0 1 0 0 5M17 3v5h-5"/></svg>刷新</button>
+      </div>
+    </div>
+    <p id="failure" role="alert" hidden>无法获取最新状态。请检查应用连接，再点击刷新。</p>
+    <div id="panels" class="grid" hidden>
+      <article class="map">
+        <div class="section"><h2>服务健康</h2><span id="overall" class="pill"></span></div>
+        <div class="diagram">
+          <div class="client">
+            <svg viewBox="0 0 48 48" width="42" height="42" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+              <rect x="5" y="6" width="38" height="29" rx="4"/><path d="M16 42h16m-8-7v7M14 16l6 5-6 5m10 0h9"/>
+            </svg>
+            <strong>报价接口</strong><code>POST</code>
+          </div>
+          <span class="track"></span>
+          <div class="server">
+            <svg viewBox="0 0 168 150" aria-hidden="true">
+              <defs>
+                <linearGradient id="top" x2="1" y2="1"><stop stop-color="#8bc5ff"/><stop offset="1" stop-color="#3262f1"/></linearGradient>
+                <linearGradient id="face"><stop stop-color="#376df5"/><stop offset="1" stop-color="#1748cc"/></linearGradient>
+                <g id="rack">
+                  <path fill="url(#face)" d="M18 40 84 73v19L18 59Z"/><path fill="#133695" d="M84 73l66-33v19L84 92Z"/>
+                  <path fill="url(#top)" stroke="#abcfff" stroke-width="1.4" d="M18 40 84 7l66 33-66 33Z"/>
+                  <path stroke="#98f4f2" stroke-width="4" d="m30 55 10 5m6 3 4 2"/>
+                  <path stroke="#5f8aff" stroke-width="2" d="m128 58 0 8m6-11v8m6-11v8"/>
+                </g>
+              </defs>
+              <path d="M4 104 84 64l80 40-80 40Z" fill="#dce8ff" stroke="#96b3f2"/>
+              <use href="#rack" y="46"/><use href="#rack" y="23"/><use href="#rack"/>
+              <path fill="none" stroke="white" stroke-width="4" stroke-linejoin="round" d="M66 41c-8-6 2-12 11-10 6-9 28-5 26 3 14 2 11 10 1 11-5 1-12 1-18 1L75 51l-1-7Z"/>
+            </svg>
+            <strong>Spring Boot</strong>
+          </div>
+          <span class="branch"></span>
+          <div class="checks">
+            <a href="/actuator/health/liveness" target="_blank" rel="noopener"><div><b>存活探针</b><small>Liveness</small></div><span id="live"></span></a>
+            <a href="/actuator/health/readiness" target="_blank" rel="noopener"><div><b>就绪探针</b><small>Readiness</small></div><span id="ready"></span></a>
+          </div>
+        </div>
+        <div class="foot"><code>/api/v1/orders/quote</code><a href="#quote">试算报价 →</a></div>
+      </article>
+      <article>
+        <div class="section"><h2>构建信息</h2><span id="buildType" class="tag"></span></div>
+        <dl>
+          <div><dt>构建编号</dt><dd id="number"></dd></div>
+          <div><dt>提交版本</dt><dd id="revision"></dd></div>
+          <div><dt>构建时间</dt><dd id="built"></dd></div>
+          <div><dt>启动时长</dt><dd id="uptime"></dd></div>
+        </dl>
+      </article>
+      <article class="traffic">
+        <div class="section"><h2>报价请求</h2><span>近 30 分钟 · 每分钟统计</span></div>
+        <div class="stats">
+          <div>请求总数<strong id="requests"></strong></div>
+          <div>成功率<strong id="rate"></strong></div>
+          <div>平均耗时<strong id="latency"></strong></div>
+          <div>服务异常<strong id="errors"></strong></div>
+        </div>
+        <div id="plot">
+          <div id="bars"></div>
+          <span id="empty">暂无请求，<a href="#quote">发起一次报价</a></span>
+        </div>
+        <div class="axis"><span id="first"></span><span id="middle"></span><span id="last"></span></div>
+        <div class="legend"><span>成功</span><span>请求被拒</span><span>服务异常</span></div>
+      </article>
+      <article>
+        <div class="section"><h2>JVM 运行时</h2><code id="jdk"></code></div>
+        <div class="heap"><div id="ring"><strong id="percent"></strong></div><div>堆内存使用量<strong id="memory"></strong><small id="cap"></small></div></div>
+        <dl><div><dt>活动线程</dt><dd id="threads"></dd></div></dl>
+        <div class="foot"><span>Prometheus</span><a href="/actuator/prometheus" target="_blank" rel="noopener">查看指标 ↗</a></div>
+      </article>
+    </div>
+    <p class="hint">仅统计当前实例，重启后请求计数清零。时间均为北京时间。</p>
+  </section>
+  <section id="quote" hidden>
+    <div class="title"><h1>报价工作台</h1><a href="#overview">返回服务概览 →</a></div>
+    <form id="form" class="grid" novalidate>
+      <article>
+        <div class="section"><h2>商品明细</h2><button id="sample" type="button">填入示例</button></div>
+        <div class="head"><span>商品编码</span><span>单价（元）</span><span>数量</span></div>
+        <div id="items"></div>
+        <div class="foot"><button id="add" type="button">＋ 添加商品</button><span id="count"></span></div>
+      </article>
+      <article class="bill">
+        <div class="section"><h2>试算结果</h2><span class="tag">人民币</span></div>
+        <div role="status"><span>合计金额</span><strong id="amount">—</strong><div id="pieces">请填写商品明细</div></div>
+        <p id="problem" role="alert" hidden></p>
+        <button class="primary" id="submit">计算报价</button>
+        <p class="hint">按输入单价试算，不保存订单，不扣库存。</p>
+      </article>
+    </form>
+  </section>
+</main>
+<template id="item">
+  <div class="line">
+    <label>商品编码<input name="sku" placeholder="SKU" autocomplete="off"></label>
+    <label>单价（元）<input name="price" placeholder="0.00" inputmode="decimal" autocomplete="off"></label>
+    <label>数量<input name="quantity" value="1" inputmode="numeric" autocomplete="off"></label>
+    <button type="button" aria-label="删除商品">×</button>
+  </div>
+</template>
+</body>
+</html>

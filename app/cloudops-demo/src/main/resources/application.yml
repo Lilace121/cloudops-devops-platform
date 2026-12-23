@@ -10,9 +10,16 @@ management:
 
   endpoint:
     health:
-      show-details: always
+      show-details: never
+      probes:
+        enabled: true
 
 
   metrics:
     tags:
       application: cloudops-demo
+
+spring:
+  jackson:
+    deserialization:
+      accept-float-as-int: false

@@ -1,0 +1,58 @@
+// Isolated Windows verification. No SCM credentials, publication or cluster access.
+pipeline {
+    agent any
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+        timeout(time: 10, unit: 'MINUTES')
+    }
+    stages {
+        stage('Validate release pipeline') {
+            steps {
+                script {
+                    if (!validateDeclarativePipeline(path: 'Jenkinsfile')) {
+                        error('Release Jenkinsfile rejected')
+                    }
+                    echo 'RELEASE_SYNTAX_OK'
+                }
+            }
+        }
+        stage('Test CI scripts') {
+            steps {
+                bat '@python -B -m unittest discover -s ci -v'
+            }
+        }
+        stage('Build and test') {
+            steps {
+                dir('app/cloudops-demo') {
+                    bat '@call mvn.cmd -o -B -ntp clean verify -DfailIfNoTests=true "-Dmaven.repo.local=%CLOUDOPS_M2%" "-Dcloudops.revision=%CLOUDOPS_SNAPSHOT%" "-Dcloudops.build=%BUILD_NUMBER%"'
+                }
+            }
+            post {
+                always {
+                    junit testResults: 'app/cloudops-demo/target/surefire-reports/TEST-*.xml'
+                }
+            }
+        }
+        stage('Verify JAR') {
+            steps {
+                bat '@python -B ci/check_jar.py'
+            }
+        }
+        stage('Trivy JAR gate') {
+            steps {
+                bat '@python -B ci/scan_candidate.py app/cloudops-demo/target/cloudops-demo-1.0.jar security'
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'security/*.json', allowEmptyArchive: true, fingerprint: true
+                }
+            }
+        }
+        stage('Archive approved JAR') {
+            steps {
+                archiveArtifacts artifacts: 'app/cloudops-demo/target/cloudops-demo-1.0.jar', fingerprint: true
+            }
+        }
+    }
+}
